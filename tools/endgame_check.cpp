@@ -13,7 +13,7 @@
 //   g++ -O2 -std=c++17 -pthread tools/endgame_check.cpp -o endgame_check
 //   ./endgame_check LEXICON SECONDS SEED
 //
-// Every fault is one line that begins with BAD, and the program ends with 1.  SLOW is no fault.  It runs at each change
+// Every fault is one line that begins with BAD, and the program ends with 1.  SLOW is no fault by itself.  It runs at each change
 // of the code (selftest.yml) and longer every night, there also under the thread checker (nightly.yml).
 #define main tilefish_main
 #include "../tilefish.cpp"
@@ -25,9 +25,11 @@ using namespace tf;
 
 namespace {
 
-// Many threads on few cores with a table of four entries, under the thread checker as well, now and then need more
-// than a minute for one endgame.  That is slow and not wrong: it has a second try, and only then is it a fault.
+// Order 2 turns the first moves of the root round (set_trial).  With it, many threads and a small table one endgame in
+// about 100,000 solves needs more than a minute.  That is slow and not wrong: it has a second try, and only then is it a
+// fault.  More than kMostSlow of them in one run is one too: then something stalls.
 constexpr double kFirstTry = 60, kSecondTry = 300;
+constexpr int kMostSlow = 3;
 
 std::string key_of(const Move& m) {  // what is laid where: a single tile has one key in both directions
   if (m.type != MT_PLACE) return "pass";
@@ -190,18 +192,22 @@ int main(int argc, char** argv) {
       ep.tt_bits = bits;
       ep.time_limit = cut ? usual * (double)rng.below(100) / 100 : kFirstTry;
       EndgameResult r = eg.solve(e.b, e.me, e.opp, e.zeros, ep);
+      std::string why;
       if (!cut && !r.solved) {
         ++slow;
         std::printf("SLOW %s, %d threads, order %d, table of 2^%d: a second try\n", e.str().c_str(), threads, trial, bits);
         std::fflush(stdout);
-        ep.time_limit = kSecondTry;
-        r = eg.solve(e.b, e.me, e.opp, e.zeros, ep);
+        why = fault(e, r, truth, plain, gen, true, false);  // what the first try says has to be right as well
+        if (why.empty()) {
+          ep.time_limit = kSecondTry;
+          r = eg.solve(e.b, e.me, e.opp, e.zeros, ep);
+        }
       }
       if (!cut) usual = r.seconds;
       ++solves;
       shared += r.threads > 1;
       early += !r.solved;
-      const std::string why = fault(e, r, truth, plain, gen, cut, k == 0 || (cut && r.solved));
+      if (why.empty()) why = fault(e, r, truth, plain, gen, cut, k == 0 || (cut && r.solved));
       if (why.empty()) continue;
       ++bad;
       std::printf("BAD %s, %d threads, order %d, table of 2^%d%s: %s\n", e.str().c_str(), threads, trial, bits, cut ? ", cut off" : "", why.c_str());
@@ -210,5 +216,6 @@ int main(int argc, char** argv) {
   }
   std::printf("%d endgames (%d more were too long for the plain search), %d solves, %d of them by several threads, %d ended by the clock, %d slow, seed %s: %d wrong\n", done, too_long, solves,
               shared, early, slow, argv[3], bad);
-  return bad || !shared || !early ? 1 : 0;
+  if (slow > kMostSlow) std::printf("BAD: %d endgames were slow, more than %d\n", slow, kMostSlow);
+  return bad || slow > kMostSlow || !shared || !early ? 1 : 0;
 }
